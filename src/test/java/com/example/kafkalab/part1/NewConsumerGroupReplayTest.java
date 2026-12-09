@@ -120,16 +120,36 @@ class NewConsumerGroupReplayTest {
 			OptionalLong statsAfter
 	) {
 		System.out.println();
-		System.out.println("=========================================================================");
-		System.out.println(" [Part 1 실험 결과] 새 컨슈머 그룹(cargo-stats) 추가 전/후 커밋 오프셋 비교");
-		System.out.println("=========================================================================");
-		System.out.printf(" | %-14s | %-24s | %-24s |%n", "그룹", "새 그룹 띄우기 전", "새 그룹 띄운 후");
-		System.out.println(" |----------------|--------------------------|--------------------------|");
-		System.out.printf(" | %-14s | 3건 소비, 오프셋 %-7s | 3건 유지, 오프셋 %-7s |%n",
-				CargoKafkaConfig.GROUP_NOTIFY, formatOffset(notifyBefore), formatOffset(notifyAfter));
-		System.out.printf(" | %-14s | %-24s | 3건 소비, 오프셋 %-7s |%n",
-				CargoKafkaConfig.GROUP_STATS, formatOffset(statsBefore), formatOffset(statsAfter));
-		System.out.println("=========================================================================");
+		System.out.println("============================================================================");
+		System.out.println(" [Part 1 검증] 새 컨슈머 그룹이 이미 발행된 이벤트를 처음부터 독립 소비하는가?");
+		System.out.println(" - 상황: 어제는 알림만 보냈고, 오늘 통계 서비스가 새로 추가됨");
+		System.out.println(" - 검증: 발행 코드를 건드리지 않고 새 그룹(cargo-stats)이 어제 3건을 읽는지 확인");
+		System.out.println("============================================================================");
+		System.out.println();
+		System.out.println(" [1단계] 화물 도착 이벤트 3건 발행 -> cargo.events 토픽 적재 (Append-only)");
+		System.out.println("   +--------------+--------------+--------------+");
+		System.out.println("   | offset 0     | offset 1     | offset 2     |");
+		System.out.println("   | evt-001      | evt-002      | evt-003      |");
+		System.out.println("   | C-101 도착   | C-102 도착   | C-103 도착   |");
+		System.out.println("   +--------------+--------------+--------------+");
+		System.out.println();
+		System.out.println(" [2단계] 기존 알림 그룹(cargo-notify)이 먼저 3건 소비 완료");
+		System.out.printf("   -> cargo-notify : 0 -> 1 -> 2 소비 완료 (커밋 오프셋: %s)%n", formatOffset(notifyBefore));
+		System.out.printf("   -> cargo-stats  : %s%n", formatOffset(statsBefore));
+		System.out.println();
+		System.out.println(" [3단계] 새 이벤트 발행 없이, 통계 그룹(cargo-stats) 뒤늦게 기동");
+		System.out.printf("   -> cargo-stats  : 0 -> 1 -> 2 처음부터 소비 (집계: %d건, 커밋 오프셋: %s)%n",
+				statsConsumer.getArrivedCount(), formatOffset(statsAfter));
+		System.out.printf("   -> cargo-notify : 기존 오프셋 영향 없음 (커밋 오프셋: %s 유지)%n", formatOffset(notifyAfter));
+		System.out.println();
+		System.out.println(" +----------------+------------------------+------------------------+");
+		System.out.println(" | 컨슈머 그룹    | 새 그룹 띄우기 전      | 새 그룹 띄운 후        |");
+		System.out.println(" +----------------+------------------------+------------------------+");
+		System.out.printf(" | cargo-notify   | 3건 소비 (오프셋 %s)    | 3건 유지 (오프셋 %s)    |%n",
+				formatOffset(notifyBefore), formatOffset(notifyAfter));
+		System.out.printf(" | cargo-stats    | 아직 생성 전           | 3건 소비 (오프셋 %s)    |%n",
+				formatOffset(statsAfter));
+		System.out.println(" +----------------+------------------------+------------------------+");
 		System.out.println();
 	}
 
