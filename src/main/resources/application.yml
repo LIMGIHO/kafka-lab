@@ -4,6 +4,13 @@ server:
 spring:
   application:
     name: kafka-lab
+  datasource:
+    url: jdbc:postgresql://localhost:5432/kafkalab
+    username: kafkalab
+    password: kafkalab
+  sql:
+    init:
+      mode: always
   kafka:
     bootstrap-servers: localhost:9092
     producer:

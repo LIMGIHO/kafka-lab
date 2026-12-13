@@ -28,3 +28,13 @@ services:
     environment:
       KAFKA_CLUSTERS_0_NAME: kafka-lab
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: kafka-lab-stats-db
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: kafkalab
+      POSTGRES_USER: kafkalab
+      POSTGRES_PASSWORD: kafkalab

@@ -115,14 +115,62 @@ Docker가 실행 중이라면 별도 컨테이너를 띄우지 않아도 Testcon
 ## 프로젝트 구조
 
 ```text
-src/main/java/com/example/kafkalab/part1/
-├── CargoArrivedEvent.java       # 화물 도착 이벤트 (eventId, type, cargoId, occurredAt)
-├── CargoKafkaConfig.java        # cargo.events 토픽(1 partition) 및 그룹 상수
-├── CargoEventProducer.java      # 토픽에 이벤트를 1회 발행
-├── CargoNotifyConsumer.java     # 기존 알림 컨슈머 그룹 (cargo-notify)
-├── CargoStatsConsumer.java      # 뒤늦게 합류하는 통계 컨슈머 그룹 (cargo-stats, autoStartup=false)
-└── Part1DemoController.java     # Kafka UI와 함께 단계별로 실행해 볼 수 있는 데모 API
+src/main/java/com/example/kafkalab/
+├── part1/
+│   ├── CargoArrivedEvent.java       # 화물 도착 이벤트 (eventId, type, cargoId, occurredAt)
+│   ├── CargoKafkaConfig.java        # cargo.events 토픽(1 partition) 및 그룹 상수
+│   ├── CargoEventProducer.java      # 토픽에 이벤트를 1회 발행
+│   ├── CargoNotifyConsumer.java     # 기존 알림 컨슈머 그룹 (cargo-notify)
+│   ├── CargoStatsConsumer.java      # 뒤늦게 합류하는 통계 컨슈머 그룹 (cargo-stats, autoStartup=false)
+│   └── Part1DemoController.java     # Part 1 Kafka UI 데모 API
+└── part2/
+    ├── Part2KafkaConfig.java        # cargo.events.part2 토픽 및 그룹 상수
+    ├── CargoDailyStatService.java   # PostgreSQL 통계 DB (방어 없는 집계 vs eventId 멱등 집계)
+    ├── Part2StatsConsumer.java      # Part 2 데모 컨슈머 (cargo-stats-part2)
+    └── Part2DemoController.java     # Part 2 Lag(2 -> 0) 재시작 체험 API
 
-src/test/java/com/example/kafkalab/part1/
-└── NewConsumerGroupReplayTest.java  # Testcontainers + AdminClient 오프셋 검증 테스트
+src/test/java/com/example/kafkalab/
+├── part1/NewConsumerGroupReplayTest.java  # Part 1 통합 테스트
+└── part2/Part2OffsetCommitTest.java       # Part 2 재시작 + 크래시 중복(+2) vs 멱등성(+1) 통합 테스트
 ```
+
+---
+
+## Part 2. 같은 그룹 재시작 이어 읽기 · 크래시 중복과 `eventId` 멱등성
+
+> **"어제 다 읽은 건데 왜 또 읽지? Kafka 오프셋 커밋의 함정"**
+
+### 방법 1. Kafka UI로 `Lag: 2 → 0` 재시작 복구 직접 보기
+
+```bash
+docker compose up -d
+./gradlew bootRun
+```
+
+1. **초기 3건 발행** (`evt-001`~`evt-003` 소비 → 오프셋 `3`, `Lag: 0`, 통계 DB `3건`)
+   ```bash
+   curl -X POST http://localhost:8081/part2/publish-initial
+   ```
+2. **통계 컨슈머 잠시 중단**
+   ```bash
+   curl -X POST http://localhost:8081/part2/stop
+   ```
+3. **중단 중 2건 추가 발행** → Kafka UI(`http://localhost:8080`) **Consumers** 탭에서 `cargo-stats-part2`의 **`Current Offset: 3`, `Lag: 2`** 확인
+   ```bash
+   curl -X POST http://localhost:8081/part2/publish-more
+   ```
+4. **같은 그룹 재시작** → Kafka UI 새로고침 시 **`Current Offset: 5`, `Lag: 0`** 확인 (`0`으로 안 돌아가고 `3`, `4`번만 이어 읽음)
+   ```bash
+   curl -X POST http://localhost:8081/part2/start
+   curl http://localhost:8081/part2/status
+   ```
+
+### 방법 2. 통합 테스트로 재시작 + 크래시 중복(`+2`) vs 멱등성(`+1`) 한 번에 검증
+
+```bash
+./gradlew test
+```
+
+Testcontainers(Apache Kafka 4.1.2 + PostgreSQL 17)로 아래 두 실험을 자동 검증합니다.
+1. **정상 재시작**: `earliest` 설정 유지 상태에서도 커밋 오프셋 `3`부터 `evt-004`, `evt-005` 2건만 이어 읽기 (`Lag: 2 → 0`, 통계 DB `3 → 5건`)
+2. **크래시 중복 vs 멱등성**: DB 저장 직후 오프셋 커밋 전 크래시 시 `evt-004`가 2회 수신되며, 방어 없는 집계(`applyNaive`)는 **`+2`**, `eventId` 멱등성(`applyIdempotent`)은 **`+1`**임을 PostgreSQL에서 직접 검증
