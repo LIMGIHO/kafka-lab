@@ -128,10 +128,15 @@ src/main/java/com/example/kafkalab/
     ├── CargoDailyStatService.java   # PostgreSQL 통계 DB (방어 없는 집계 vs eventId 멱등 집계)
     ├── Part2StatsConsumer.java      # Part 2 데모 컨슈머 (cargo-stats-part2)
     └── Part2DemoController.java     # Part 2 Lag(2 -> 0) 재시작 체험 API
+└── part3/
+    ├── Part3KafkaConfig.java        # 파티션 1개(single) vs 3개(multi) 토픽 설정
+    ├── Part3PartitionConsumers.java # concurrency=2 컨슈머 비교 리스너
+    └── Part3DemoController.java     # Part 3 Kafka UI 데모 API
 
 src/test/java/com/example/kafkalab/
 ├── part1/NewConsumerGroupReplayTest.java  # Part 1 통합 테스트
-└── part2/Part2OffsetCommitTest.java       # Part 2 재시작 + 크래시 중복(+2) vs 멱등성(+1) 통합 테스트
+├── part2/Part2OffsetCommitTest.java       # Part 2 통합 테스트
+└── part3/Part3PartitionAndKeyTest.java    # Part 3 파티션 할당 + 확장 시 Key 매핑 변화 통합 테스트
 ```
 
 ---
@@ -174,3 +179,36 @@ docker compose up -d
 Testcontainers(Apache Kafka 4.1.2 + PostgreSQL 17)로 아래 두 실험을 자동 검증합니다.
 1. **정상 재시작**: `earliest` 설정 유지 상태에서도 커밋 오프셋 `3`부터 `evt-004`, `evt-005` 2건만 이어 읽기 (`Lag: 2 → 0`, 통계 DB `3 → 5건`)
 2. **크래시 중복 vs 멱등성**: DB 저장 직후 오프셋 커밋 전 크래시 시 `evt-004`가 2회 수신되며, 방어 없는 집계(`applyNaive`)는 **`+2`**, `eventId` 멱등성(`applyIdempotent`)은 **`+1`**임을 PostgreSQL에서 직접 검증
+
+---
+
+## Part 3. 파티션 1개 + 컨슈머 2대(1대 유휴) · 파티션 확장과 Key 매핑 변화
+
+> **"서버를 두 대로 늘렸는데 왜 한 대는 놀고 있을까?"**
+
+### 방법 1. Kafka UI로 파티션 1개 vs 3개 분배 직접 보기
+
+```bash
+docker compose up -d
+./gradlew bootRun
+```
+
+1. **파티션 1개 토픽에 6건 발행** → `cargo-stats-part3-single` 컨슈머 2대 중 1대만 6건 전부 처리
+   ```bash
+   curl -X POST http://localhost:8081/part3/publish-single
+   ```
+2. **파티션 3개 토픽에 6건 발행** → `cargo-stats-part3-multi` 컨슈머 2대가 파티션을 나눠 병렬 처리
+   ```bash
+   curl -X POST http://localhost:8081/part3/publish-multi
+   curl http://localhost:8081/part3/status
+   ```
+   Kafka UI(`http://localhost:8080`) **Consumers** 탭에서 두 그룹의 멤버별 할당 파티션 수를 비교해 볼 수 있습니다.
+
+### 방법 2. 통합 테스트로 파티션 1→3 확장 및 Key 매핑 변화 한 번에 검증
+
+```bash
+./gradlew test
+```
+
+- **실험 1**: 파티션 1개 + 컨슈머 2대 → 할당 파티션 수 `1` vs `0`, 소비 건수 `6` vs `0` 검증
+- **실험 2**: 파티션 1 → 3 확장 후 `C-101`~`C-106` 재발행 시 `C-102`·`C-105` 등 일부 Key의 대상 파티션이 `Partition 0`에서 `Partition 1·2`로 바뀌고, 컨슈머 2대가 `2개(8건)` / `1개(4건)`으로 병렬 소비하는 것을 실측 검증
