@@ -132,11 +132,18 @@ src/main/java/com/example/kafkalab/
     ├── Part3KafkaConfig.java        # 파티션 1개(single) vs 3개(multi) 토픽 설정
     ├── Part3PartitionConsumers.java # concurrency=2 컨슈머 비교 리스너
     └── Part3DemoController.java     # Part 3 Kafka UI 데모 API
+└── part4/
+    ├── TransientExternalException.java     # 일시 장애 예외 (재시도 대상)
+    ├── PermanentInvalidEventException.java # 영구 오류 예외 (exclude -> DLT 직행)
+    ├── Part4KafkaConfig.java               # Blocking(DefaultErrorHandler) vs Non-blocking 토픽 설정
+    ├── Part4RetryConsumers.java            # @RetryableTopic(SINGLE_TOPIC) + @DltHandler 비교 컨슈머
+    └── Part4DemoController.java            # Part 4 Kafka UI 데모 API (publish / status / reset)
 
 src/test/java/com/example/kafkalab/
 ├── part1/NewConsumerGroupReplayTest.java  # Part 1 통합 테스트
 ├── part2/Part2OffsetCommitTest.java       # Part 2 통합 테스트
-└── part3/Part3PartitionAndKeyTest.java    # Part 3 파티션 할당 + 확장 시 Key 매핑 변화 통합 테스트
+├── part3/Part3PartitionAndKeyTest.java    # Part 3 통합 테스트
+└── part4/Part4RetryAndDltTest.java        # Part 4 Blocking vs Non-blocking 및 DLT 격리 통합 테스트
 ```
 
 ---
@@ -212,3 +219,39 @@ docker compose up -d
 
 - **실험 1**: 파티션 1개 + 컨슈머 2대 → 할당 파티션 수 `1` vs `0`, 소비 건수 `6` vs `0` 검증
 - **실험 2**: 파티션 1 → 3 확장 후 `C-101`~`C-106` 재발행 시 `C-102`·`C-105` 등 일부 Key의 대상 파티션이 `Partition 0`에서 `Partition 1·2`로 바뀌고, 컨슈머 2대가 `2개(8건)` / `1개(4건)`으로 병렬 소비하는 것을 실측 검증
+
+---
+
+## Part 4. Blocking Retry vs Non-blocking Retry Topic · DLT 격리
+
+> **"불량 이벤트 1건이 실패하면, 같은 파티션의 정상 화물도 멈출까?"**
+
+### 방법 1. Kafka UI로 `-retry` · `-dlt` 토픽과 처리 순서 직접 보기
+
+```bash
+docker compose up -d
+./gradlew bootRun
+```
+
+1. **Blocking Retry 발행** (`evt-001`, `evt-002(2회 실패 후 성공)`, `evt-003`)
+   ```bash
+   curl -X POST http://localhost:8081/part4/publish-blocking
+   ```
+2. **Non-blocking `@RetryableTopic` 발행** (`evt-001`, `evt-002`, `evt-003`, `evt-poison(영구 오류)`)
+   ```bash
+   curl -X POST http://localhost:8081/part4/publish-nonblocking
+   # 백오프 재시도 완료(약 1~2초) 후 결과 확인
+   curl http://localhost:8081/part4/status
+   # 다시 테스트하려면 상태 초기화
+   curl -X POST http://localhost:8081/part4/reset
+   ```
+   Kafka UI(`http://localhost:8080`) **Topics** 탭에서 자동 생성된 `cargo.events.part4.nonblocking-retry`와 `cargo.events.part4.nonblocking-dlt` 토픽을 직접 볼 수 있습니다.
+
+### 방법 2. 통합 테스트로 한 번에 검증
+
+```bash
+./gradlew test
+```
+
+- **실험 1**: Blocking Retry는 `evt-001 → evt-002 → evt-003`, Non-blocking `@RetryableTopic(SINGLE_TOPIC)`은 `evt-001 → evt-003 → evt-002` 순으로 `evt-003`이 대기 없이 먼저 처리됨을 검증
+- **실험 2**: 필수 `cargoId`가 누락된 독약 메시지(`evt-poison`)가 Retry Topic을 거치지 않고 1회 시도 만에 `-dlt`로 즉시 격리됨을 검증
