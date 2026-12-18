@@ -138,12 +138,19 @@ src/main/java/com/example/kafkalab/
     ├── Part4KafkaConfig.java               # Blocking(DefaultErrorHandler) vs Non-blocking 토픽 설정
     ├── Part4RetryConsumers.java            # @RetryableTopic(SINGLE_TOPIC) + @DltHandler 비교 컨슈머
     └── Part4DemoController.java            # Part 4 Kafka UI 데모 API (publish / status / reset)
+└── part5/
+    ├── Part5KafkaConfig.java               # cargo.events.part5 토픽 설정
+    ├── OutboxEventRow.java                 # outbox_events 조회 레코드
+    ├── Part5CargoService.java              # Dual Write 두 사례 및 Transactional Outbox 저장 서비스
+    ├── Part5OutboxRelay.java               # 단일 인스턴스 Polling 릴레이 (발행 확인 + 같은 cargoId 순서 보류)
+    └── Part5DemoController.java            # Part 5 Kafka UI 데모 API (arrive-outbox / relay / status / reset)
 
 src/test/java/com/example/kafkalab/
 ├── part1/NewConsumerGroupReplayTest.java  # Part 1 통합 테스트
 ├── part2/Part2OffsetCommitTest.java       # Part 2 통합 테스트
 ├── part3/Part3PartitionAndKeyTest.java    # Part 3 통합 테스트
-└── part4/Part4RetryAndDltTest.java        # Part 4 Blocking vs Non-blocking 및 DLT 격리 통합 테스트
+├── part4/Part4RetryAndDltTest.java        # Part 4 통합 테스트
+└── part5/Part5OutboxTest.java             # Part 5 Dual Write + Outbox + 크래시 중복 + 순서 보류 통합 테스트
 ```
 
 ---
@@ -255,3 +262,40 @@ docker compose up -d
 
 - **실험 1**: Blocking Retry는 `evt-001 → evt-002 → evt-003`, Non-blocking `@RetryableTopic(SINGLE_TOPIC)`은 `evt-001 → evt-003 → evt-002` 순으로 `evt-003`이 대기 없이 먼저 처리됨을 검증
 - **실험 2**: 필수 `cargoId`가 누락된 독약 메시지(`evt-poison`)가 Retry Topic을 거치지 않고 1회 시도 만에 `-dlt`로 즉시 격리됨을 검증
+
+---
+
+## Part 5. Dual Write · Transactional Outbox · Polling 릴레이
+
+> **"DB 저장은 성공했는데, 왜 알림이 안 갔을까?"**
+
+### 방법 1. Kafka UI로 Outbox 저장(`PENDING`) → 릴레이 발행(`PUBLISHED`) 직접 보기
+
+```bash
+docker compose up -d
+./gradlew bootRun
+```
+
+1. **단일 DB 트랜잭션으로 화물 도착 + Outbox(`PENDING`) 저장**
+   ```bash
+   curl -X POST http://localhost:8081/part5/arrive-outbox
+   curl http://localhost:8081/part5/status
+   ```
+2. **Polling 릴레이 1회 실행** → Kafka UI(`http://localhost:8080`) `cargo.events.part5` 토픽 적재 및 `PUBLISHED` 전환 확인
+   ```bash
+   curl -X POST http://localhost:8081/part5/relay
+   curl http://localhost:8081/part5/status
+   # 다시 테스트하려면 초기화
+   curl -X POST http://localhost:8081/part5/reset
+   ```
+
+### 방법 2. 통합 테스트로 4가지 시나리오 한 번에 검증
+
+```bash
+./gradlew test
+```
+
+- **Dual Write 두 사례**: DB 커밋 후 발행 전 크래시(`ARRIVED` / 토픽 0건)와 `@Transactional` 내 발행 후 DB 롤백(DB 없음 / 토픽 1건) 재현
+- **아웃박스 원자성·릴레이 복구**: 롤백 시 `outbox_events` 0건, 발행 실패 시 `PENDING` 유지 후 다음 회차에 `PUBLISHED` 복구
+- **발행 후 갱신 전 크래시 중복**: `enable.idempotence` 기본값에서도 토픽에 같은 `eventId` 2건 적재 → 2편 `CargoDailyStatService.applyIdempotent()`로 통계 `+1` 유지 검증
+- **같은 `cargoId` 순서 보류**: `CargoArrived` 발행 실패 시 후속 `CargoCleared` 보류 → 복구 후 `CargoArrived → CargoCleared` 순으로 기록됨을 검증 *(단일 릴레이 인스턴스 가정)*
